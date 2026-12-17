@@ -21,7 +21,8 @@ th input{font-weight:700;background:#e3edfa}
 td.n{width:28px;text-align:right;color:#5b6f8f}
 td.d{width:34px}
 .bad{border-color:#b3261e;background:#fdecea}
-svg{width:100%;height:auto;display:block}
+svg{width:100%;height:auto;display:block;touch-action:pan-y;cursor:crosshair}
+#score{font-weight:700;margin:4px 0}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}
 .row label{display:flex;gap:6px;align-items:center}
 .row input[type=number]{width:90px}
@@ -54,15 +55,18 @@ summary{cursor:pointer;margin-top:10px;font-weight:700}
   <input id="title" placeholder="Graph title (filled in for you if blank)" aria-label="Graph title">
   <svg id="graph" viewBox="0 0 640 440" role="img" aria-label="Scatter plot of your data"></svg>
   <div class="row">
+    <button id="find">Find my best fit</button>
     <label>Best fit <select id="fit">
       <option value="none">None</option>
       <option value="linear">Straight line</option>
       <option value="quad">Curve (U or hill shape)</option>
       <option value="exp">Grows or shrinks faster and faster</option>
+      <option value="log">Levels off (logarithmic)</option>
       <optgroup label="More choices">
+        <option value="spower">Flexible curve (shifted power)</option>
+        <option value="sexp">Levels off toward a value (shifted exponential)</option>
         <option value="origin">Line through (0, 0)</option>
         <option value="power">Power</option>
-        <option value="log">Logarithmic (levels off)</option>
         <option value="manual">My own line</option>
       </optgroup>
     </select></label>
@@ -72,6 +76,8 @@ summary{cursor:pointer;margin-top:10px;font-weight:700}
     </span>
   </div>
   <p id="eq"></p>
+  <p id="score" role="status"></p>
+  <p>Tap or drag on the graph to read points on the best fit line.</p>
   <details>
     <summary>Change the scale</summary>
     <div id="scales"></div>
@@ -168,6 +174,26 @@ function model(type, pts) {
   } else if (type === "quad") {
     need = "A curve needs at least 3 points with different x values.";
     const r = quad(pts); if (r) { f = x => r.a*x*x+r.b*x+r.c; eq = `y = ${fmt(r.a)}x²${signed(r.b)}x${signed(r.c)}`; }
+  } else if (type === "spower" || type === "sexp") {
+    need = "This curve needs at least 3 points with different x values.";
+    const power = type === "spower";
+    if (power && pts.some(p => p.x <= 0)) return { error: "This fit only works when x is greater than 0. Try another fit." };
+    const xs = pts.map(p => p.x), span = Math.max(...xs) - Math.min(...xs), mid = xs.reduce((a,v) => a+v, 0)/xs.length;
+    let best;
+    if (new Set(xs).size > 2) for (let i=-600; i<=600; i++) {
+      if (!i) continue;
+      const k = power ? i/200 : i/60/span;
+      const g = power ? x => Math.pow(x,k) : x => Math.exp(k*(x-mid));
+      const r = line(pts.map(p => ({ x:g(p.x), y:p.y })));
+      if (!r) continue;
+      const err = pts.reduce((a,p) => a+(p.y-r.m*g(p.x)-r.b)**2, 0);
+      if (!best || err < best.err) best = { ...r, k, g, err };
+    }
+    if (best) {
+      f = x => best.m*best.g(x)+best.b;
+      eq = power ? `y = ${fmt(best.m)}·x^${fmt(best.k)}${signed(best.b)}`
+        : `y = ${fmt(best.m*Math.exp(-best.k*mid))}·e^(${fmt(best.k)}x)${signed(best.b)}`;
+    }
   } else {
     const lx = type !== "exp", ly = type !== "log";
     if (pts.some(p => (lx && p.x <= 0) || (ly && p.y <= 0)))
@@ -185,6 +211,15 @@ function model(type, pts) {
     if (tot) r2 = 1 - pts.reduce((s,p) => s+(p.y-f(p.x))**2, 0)/tot;
   }
   return { f, eq, r2 };
+}
+
+const PARAMS = { linear:2, quad:3, exp:2, log:2, power:2, spower:3, sexp:3, origin:1, manual:0 };
+function scoreText(type, fit, n) {
+  if (!fit || fit.error) return "";
+  if (n <= Math.max(PARAMS[type], 2) || fit.r2 === null) return "Add more points to get a fit score.";
+  const v = Math.max(0, fit.r2*100);
+  const word = v >= 99 ? "Excellent" : v >= 95 ? "Good" : v >= 80 ? "Fair" : "Weak";
+  return `Fit score: ${v.toFixed(1)} out of 100 (${word})`;
 }
 
 function nice(range) {
@@ -238,12 +273,18 @@ function draw() {
     s += `<path d="${d}" fill="none" stroke="#d35b00" stroke-width="3"/>`;
   }
   pts.forEach(p => s += `<circle cx="${sx(p.x).toFixed(1)}" cy="${sy(p.y).toFixed(1)}" r="5" fill="#1457c8"><title>(${p.x}, ${p.y})</title></circle>`);
+  const at = num($("px").value), val = fit && fit.f && at !== null ? fit.f(at) : NaN;
+  if (Number.isFinite(val) && at >= X.min && at <= X.max && val >= Y.min && val <= Y.max) {
+    const cx = sx(at), cy = sy(val);
+    s += `<g class="pick"><circle cx="${cx}" cy="${cy}" r="6" fill="#fff" stroke="#d35b00" stroke-width="3"/><text x="${cx > 480 ? cx-10 : cx+10}" y="${cy < 70 ? cy+22 : cy-10}" text-anchor="${cx > 480 ? "end" : "start"}" font-weight="bold" stroke="#fff" stroke-width="4" paint-order="stroke">(${fmt(at)}, ${fmt(val)})</text></g>`;
+  }
   s += "</g>";
   $("graph").innerHTML = s;
   const hidden = pts.filter(p => p.x<X.min || p.x>X.max || p.y<Y.min || p.y>Y.max).length;
   if (hidden) { $("warn").textContent += ` ${hidden} point(s) are off the graph.`; }
   $("eq").textContent = !fit ? (hidden ? `${hidden} point(s) are off the graph. Check the scale.` : "")
-    : fit.error || fit.eq + (fit.r2 === null || pts.length < 3 ? "" : `   (R² = ${fit.r2.toFixed(3)}, closer to 1 is a better fit)`);
+    : fit.error || fit.eq;
+  $("score").textContent = scoreText($("fit").value, fit, pts.length);
   $("manual").hidden = $("fit").value !== "manual";
   const px = num($("px").value);
   const py = fit && fit.f && px !== null ? fit.f(px) : NaN;
@@ -281,6 +322,28 @@ $("rows").addEventListener("paste", e => {
   });
   changed();
 });
+function pick(e) {
+  const { fit, X } = state;
+  if (!fit || !fit.f) { $("score").textContent = "Choose a best fit first, then tap the graph."; return; }
+  const box = $("graph").getBoundingClientRect();
+  const x = X.min + ((e.clientX-box.left)*640/box.width - 72)/548*(X.max-X.min);
+  const q = nice((X.max-X.min)/50);
+  $("px").value = Number((Math.round(Math.min(X.max, Math.max(X.min, x))/q)*q).toPrecision(10));
+  draw(); save();
+}
+$("graph").addEventListener("pointerdown", pick);
+$("graph").addEventListener("pointermove", e => { if (e.buttons && state.fit?.f) pick(e); });
+$("find").onclick = () => {
+  const pts = points();
+  const tries = ["linear","log","exp","power","quad","spower","sexp"]
+    .filter(t => pts.length > PARAMS[t])
+    .map(t => ({ t, fit: model(t, pts) }))
+    .filter(o => o.fit.f && o.fit.r2 !== null);
+  if (!tries.length) { $("score").textContent = "Enter at least 3 points with different values first."; return; }
+  const top = Math.max(...tries.map(o => o.fit.r2));
+  $("fit").value = tries.find(o => o.fit.r2 >= top - 0.003).t;
+  changed();
+};
 $("add").onclick = () => { addRow(); changed(); };
 $("auto").onclick = () => { SCALE_IDS.forEach(i => $(i).value = ""); $("zero").checked = false; changed(); };
 $("swap").onclick = () => {
@@ -321,7 +384,8 @@ $("submit").onclick = () => {
     xScale: `${fmt(X.min)} to ${fmt(X.max)}, count by ${fmt(X.step)}`,
     yScale: `${fmt(Y.min)} to ${fmt(Y.max)}, count by ${fmt(Y.step)}`,
     dataTable: pts.map(p => ({ [xKey]: p.x, [yKey]: p.y })),
-    graphSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 440" width="640" height="440" font-family="Verdana,sans-serif" font-size="14" fill="#14284b">${$("graph").innerHTML}</svg>`
+    fitScore: fit && fit.r2 != null && pts.length > Math.max(PARAMS[$("fit").value], 2) ? Number(Math.max(0, fit.r2*100).toFixed(1)) : "n/a",
+    graphSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 440" width="640" height="440" font-family="Verdana,sans-serif" font-size="14" fill="#14284b">${$("graph").innerHTML.replace(/<g class="pick">.*?<\/g>/s,"")}</svg>`
   });
   $("submit").disabled = true; $("submit").textContent = "Submitted ✓";
   $("msg").textContent = "Sent. If you change something, you can submit again.";
